@@ -1,0 +1,104 @@
+# Build the Android preview APK on EAS and publish it to GitHub Releases.
+#
+# How it is used:
+#   - Run it manually from the Actions tab ("Run workflow"), or
+#   - push a version tag (e.g. `v0.5.0`) — the release is always tagged
+#     from the version in app.json, whichever trigger started the run.
+#
+# The release carries exactly two assets with stable "latest" URLs, which
+# is what the in-app updater (src/services/updateService.ts) reads:
+#   https://github.com/Naythuya22/koncar-app/releases/latest/download/version.json
+#   https://github.com/Naythuya22/koncar-app/releases/latest/download/koncar.apk
+#
+# HARD RULE (learned on a previous project): NEVER add
+# actions/upload-artifact here. The free GitHub plan includes only
+# 0.5 GB of Actions artifact storage and APK artifacts filled it up and
+# blocked builds. Releases storage is separate — publish to Releases ONLY.
+#
+# EAS project link: app.json contains extra.eas.projectId
+# (05a457f2-…, added 2026-12-10 from the Expo dashboard) — resolved.
+
+name: Build and release APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install EAS CLI
+        run: npm install --global eas-cli
+
+      - name: Build the APK on EAS (preview profile, waits for completion)
+        id: eas-build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          eas build \
+            --profile preview \
+            --platform android \
+            --non-interactive \
+            --wait \
+            --json > eas-build.json
+          APK_URL="$(jq -r '.[0].artifacts.buildUrl // empty' eas-build.json)"
+          if [ -z "$APK_URL" ]; then
+            echo "::error::EAS build finished without an APK URL — see eas-build.json output above."
+            cat eas-build.json
+            exit 1
+          fi
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download the built APK
+        run: curl --fail --location "${{ steps.eas-build.outputs.apk_url }}" --output koncar.apk
+
+      - name: Generate version.json from app.json
+        id: release-meta
+        run: |
+          VERSION="$(node -p "require('./app.json').expo.version")"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "undefined" ]; then
+            echo "::error::Could not read expo.version from app.json."
+            exit 1
+          fi
+          cat > version.json <<EOF
+          {
+            "version": "$VERSION",
+            "apkUrl": "https://github.com/Naythuya22/koncar-app/releases/latest/download/koncar.apk"
+          }
+          EOF
+          cat version.json
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the GitHub release (Releases only — no artifacts)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.release-meta.outputs.tag }}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" koncar.apk version.json --clobber
+            gh release edit "$TAG" --latest
+          else
+            gh release create "$TAG" koncar.apk version.json \
+              --title "ကုန်ကားစာရင်း $TAG" \
+              --notes "Android preview build $TAG — install koncar.apk on the phone. The in-app updater reads version.json from the latest release." \
+              --latest
+          fi
