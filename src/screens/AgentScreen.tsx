@@ -1,10 +1,13 @@
 import { useFocusEffect } from '@react-navigation/native';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Image,
+  Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -43,16 +46,25 @@ import { getAppRepository } from '../data/sqliteRepository';
 import { getTrip, newId } from '../services/tripService';
 import { COLORS } from '../theme';
 
+// Agent avatar / empty-state logo (A3 spark mark).
+const AGENT_LOGO = require('../../assets/agent-logo.png') as number;
+
 /**
- * Agent tab (Step 6) — a ကိုခန့်-style model hub + chat.
+ * Agent tab (Step 6, UI restyled in 0.5.1) — a ကိုခန့်-style model hub + chat.
  *
  * The owner configures any OpenAI-compatible provider (presets DeepSeek /
  * Gemini / Groq / OpenRouter, or a custom endpoint) with its own API key.
  * Keys live only in expo-secure-store. The agent answers read questions
  * directly through the service layer; every WRITE it proposes appears as a
  * Burmese confirmation card first and is saved only when the owner taps
- * အတည်ပြုမည် (see agentTools.ts — confirmPendingWrite is the only write
+ * သိမ်းမယ် (see agentTools.ts — confirmPendingWrite is the only write
  * path). This tab is the only part of the app that needs internet.
+ *
+ * Layout (ChatGPT style): a header pill opens provider/model selection, the
+ * ⚙️ button opens the API-key/provider setup — both present the same
+ * settings panel as a modal. The composer sits in a KeyboardAvoidingView so
+ * it rises with the keyboard, and the message list auto-scrolls to the
+ * latest message.
  */
 
 interface DisplayMessage {
@@ -95,12 +107,26 @@ export default function AgentScreen() {
     { role: 'system', content: AGENT_SYSTEM_PROMPT },
   ]);
   const decisionRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const listRef = useRef<FlatList<DisplayMessage>>(null);
 
   const provider: ProviderConfig | null = settings
     ? findProvider(settings, settings.activeProviderId)
     : null;
   const activeModel =
     settings && provider ? (settings.models[provider.id] ?? '') : '';
+
+  const scrollToLatest = useCallback(() => {
+    listRef.current?.scrollToEnd({ animated: true });
+  }, []);
+
+  // Keep the latest message visible when the keyboard opens (the layout
+  // shrinks under KeyboardAvoidingView, so re-scroll once it settles).
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      setTimeout(scrollToLatest, 50);
+    });
+    return () => sub.remove();
+  }, [scrollToLatest]);
 
   const refreshKeyState = useCallback(async (providerId: string | null) => {
     if (!providerId) {
@@ -440,10 +466,268 @@ export default function AgentScreen() {
   }
 
   // -------------------------------------------------------------------------
-  // Render
+  // Render pieces
   // -------------------------------------------------------------------------
 
   const providers = settings ? allProviders(settings) : [];
+  const needsSetup = !provider || !hasKey || !activeModel;
+
+  function renderMessage(item: DisplayMessage) {
+    if (item.role === 'user') {
+      return (
+        <View style={styles.userRow}>
+          <View style={styles.userBubble}>
+            <Text style={styles.userText}>{item.text}</Text>
+          </View>
+        </View>
+      );
+    }
+    if (item.role === 'assistant') {
+      return (
+        <View style={styles.agentRow}>
+          <Image source={AGENT_LOGO} style={styles.avatar} />
+          <Text style={styles.agentText}>{item.text}</Text>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.noticeRow}>
+        <View style={styles.noticePill}>
+          <Text style={styles.noticeText}>{item.text}</Text>
+        </View>
+      </View>
+    );
+  }
+
+  const listFooter = (
+    <>
+      {confirmation ? (
+        <View style={styles.confirmCard}>
+          <Text style={styles.confirmTitle}>⚠️ သိမ်းခင် အတည်ပြုပါ</Text>
+          <Text style={styles.confirmBody}>{confirmation.summary}</Text>
+          <View style={styles.confirmButtons}>
+            <Pressable
+              style={[styles.confirmButton, styles.confirmButtonOk]}
+              onPress={() => decide(true)}
+            >
+              <Text style={styles.confirmButtonOkText}>✓ သိမ်းမယ်</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.confirmButton, styles.confirmButtonNo]}
+              onPress={() => decide(false)}
+            >
+              <Text style={styles.confirmButtonNoText}>မသိမ်းဘူး</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      {busy && !confirmation ? (
+        <View style={styles.agentRow}>
+          <Image source={AGENT_LOGO} style={styles.avatar} />
+          <Text style={styles.typingText}>စဉ်းစားနေတယ်…</Text>
+        </View>
+      ) : null}
+    </>
+  );
+
+  const emptyState = (
+    <View style={styles.emptyWrap}>
+      <Image source={AGENT_LOGO} style={styles.emptyLogo} />
+      <Text style={styles.emptyTitle}>ကုန်ကား Agent</Text>
+      <Text style={styles.emptyText}>
+        ခရီးစဉ် အမြတ် မေးပါ, စာရင်း ထည့်ခိုင်းပါ — သိမ်းခင် အတည်ပြုချက်
+        တောင်းမယ်
+      </Text>
+      {needsSetup ? (
+        <Pressable
+          style={styles.emptySetupButton}
+          onPress={() => setShowSettings(true)}
+        >
+          <Text style={styles.emptySetupText}>
+            ⚙️ Provider · API key · Model သတ်မှတ်ရန်
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
+  const settingsBody = settings ? (
+    <ScrollView
+      style={styles.settingsPanel}
+      contentContainerStyle={styles.settingsContent}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Text style={styles.settingsLabel}>Provider ရွေးပါ</Text>
+      <View style={styles.chipRow}>
+        {providers.map((p) => {
+          const selected = provider?.id === p.id;
+          return (
+            <Pressable
+              key={p.id}
+              style={[styles.chip, selected && styles.chipSelected]}
+              onPress={() => void selectProvider(p.id)}
+            >
+              <Text
+                style={[
+                  styles.chipText,
+                  selected && styles.chipTextSelected,
+                ]}
+              >
+                {p.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {provider ? (
+        <>
+          <Text style={styles.settingsHint}>{provider.baseUrl}</Text>
+          <Text style={styles.settingsLabel}>API Key</Text>
+          <Text style={styles.settingsHint}>
+            {hasKey
+              ? '✅ Key သိမ်းထားပြီး (ဖုန်းရဲ့ လုံခြုံတဲ့ နေရာမှာပဲ ရှိပါတယ်)'
+              : 'Key မထည့်ရသေးပါ'}
+          </Text>
+          <TextInput
+            style={styles.textInput}
+            value={keyInput}
+            onChangeText={setKeyInput}
+            placeholder="API key အသစ် ရိုက်ထည့်ပါ"
+            placeholderTextColor={COLORS.textFaint}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <View style={styles.buttonRow}>
+            <Pressable
+              style={[styles.smallButton, styles.smallButtonPrimary]}
+              onPress={() => void saveKey()}
+              disabled={settingsBusy}
+            >
+              <Text style={styles.smallButtonPrimaryText}>
+                Key သိမ်းမည်
+              </Text>
+            </Pressable>
+            {hasKey ? (
+              <Pressable
+                style={[styles.smallButton, styles.smallButtonNeutral]}
+                onPress={() => void removeKey()}
+                disabled={settingsBusy}
+              >
+                <Text style={styles.smallButtonNeutralText}>
+                  Key ဖျက်မည်
+                </Text>
+              </Pressable>
+            ) : null}
+            {provider.custom ? (
+              <Pressable
+                style={[styles.smallButton, styles.smallButtonDanger]}
+                onPress={() => void removeCustomProvider()}
+                disabled={settingsBusy}
+              >
+                <Text style={styles.smallButtonDangerText}>
+                  Provider ဖျက်မည်
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          <Text style={styles.settingsLabel}>Model</Text>
+          <Text style={styles.settingsHint}>
+            {activeModel
+              ? `ရွေးထားသော model: ${activeModel}`
+              : 'Model မရွေးရသေးပါ'}
+          </Text>
+          <Pressable
+            style={[styles.smallButton, styles.smallButtonPrimary]}
+            onPress={() => void loadModels()}
+            disabled={settingsBusy}
+          >
+            {settingsBusy ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.smallButtonPrimaryText}>
+                Model စာရင်း ရယူမည်
+              </Text>
+            )}
+          </Pressable>
+          {models.length > 0 ? (
+            <View style={styles.modelList}>
+              {models.map((m) => (
+                <Pressable
+                  key={m}
+                  style={[
+                    styles.modelRow,
+                    m === activeModel && styles.modelRowSelected,
+                  ]}
+                  onPress={() => void chooseModel(m)}
+                >
+                  <Text
+                    style={[
+                      styles.modelRowText,
+                      m === activeModel && styles.modelRowTextSelected,
+                    ]}
+                  >
+                    {m}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <View style={styles.manualRow}>
+            <TextInput
+              style={[styles.textInput, styles.manualInput]}
+              value={manualModel}
+              onChangeText={setManualModel}
+              placeholder="Model id ကိုယ်တိုင် ရိုက်ထည့်ရန်"
+              placeholderTextColor={COLORS.textFaint}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Pressable
+              style={[styles.smallButton, styles.smallButtonNeutral]}
+              onPress={() => {
+                void chooseModel(manualModel);
+                setManualModel('');
+              }}
+            >
+              <Text style={styles.smallButtonNeutralText}>ရွေးမည်</Text>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+
+      <Text style={styles.settingsLabel}>Custom Provider ထည့်ရန်</Text>
+      <TextInput
+        style={styles.textInput}
+        value={customName}
+        onChangeText={setCustomName}
+        placeholder="အမည် (ဥပမာ: My Server)"
+        placeholderTextColor={COLORS.textFaint}
+      />
+      <TextInput
+        style={styles.textInput}
+        value={customUrl}
+        onChangeText={setCustomUrl}
+        placeholder="Base URL (ဥပမာ: https://example.com/v1)"
+        placeholderTextColor={COLORS.textFaint}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Pressable
+        style={[styles.smallButton, styles.smallButtonPrimary]}
+        onPress={() => void addCustomProvider()}
+        disabled={settingsBusy}
+      >
+        <Text style={styles.smallButtonPrimaryText}>＋ ထည့်မည်</Text>
+      </Pressable>
+    </ScrollView>
+  ) : (
+    <View style={styles.settingsLoading}>
+      <ActivityIndicator color={COLORS.primary} />
+    </View>
+  );
 
   return (
     <KeyboardAvoidingView
@@ -451,310 +735,295 @@ export default function AgentScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <View style={styles.headerRow}>
-        <Text style={styles.headerStatus}>
-          {provider
-            ? `${provider.name}${activeModel ? ` · ${activeModel}` : ' · model မရွေးရသေး'}`
-            : 'Provider မရွေးရသေးပါ'}
-        </Text>
         <Pressable
-          style={styles.gearButton}
-          onPress={() => setShowSettings((v) => !v)}
+          style={styles.modelPill}
+          onPress={() => setShowSettings(true)}
         >
-          <Text style={styles.gearText}>⚙️ ဆက်တင်</Text>
+          <Text style={styles.modelPillText} numberOfLines={1}>
+            {provider
+              ? `${provider.name} · ${activeModel || 'model မရွေးရသေး'}`
+              : 'Provider ရွေးပါ'}
+            {'  '}▾
+          </Text>
         </Pressable>
-        <Pressable style={styles.gearButton} onPress={resetChat}>
-          <Text style={styles.gearText}>🗑 အသစ်</Text>
+        <Pressable style={styles.headerButton} onPress={resetChat}>
+          <Text style={styles.headerButtonText}>🗑 အသစ်</Text>
+        </Pressable>
+        <Pressable
+          style={styles.headerButton}
+          onPress={() => setShowSettings(true)}
+        >
+          <Text style={styles.gearIcon}>⚙️</Text>
         </Pressable>
       </View>
 
-      {showSettings && settings ? (
-        <ScrollView
-          style={styles.settingsPanel}
-          contentContainerStyle={styles.settingsContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Text style={styles.settingsLabel}>Provider ရွေးပါ</Text>
-          <View style={styles.chipRow}>
-            {providers.map((p) => {
-              const selected = provider?.id === p.id;
-              return (
-                <Pressable
-                  key={p.id}
-                  style={[styles.chip, selected && styles.chipSelected]}
-                  onPress={() => void selectProvider(p.id)}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      selected && styles.chipTextSelected,
-                    ]}
-                  >
-                    {p.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+      <FlatList
+        ref={listRef}
+        style={styles.chatList}
+        contentContainerStyle={[
+          styles.chatContent,
+          display.length === 0 && styles.chatContentEmpty,
+        ]}
+        data={display}
+        keyExtractor={(m) => String(m.id)}
+        ListEmptyComponent={emptyState}
+        ListFooterComponent={listFooter}
+        onContentSizeChange={scrollToLatest}
+        renderItem={({ item }) => renderMessage(item)}
+      />
 
-          {provider ? (
-            <>
-              <Text style={styles.settingsHint}>{provider.baseUrl}</Text>
-              <Text style={styles.settingsLabel}>API Key</Text>
-              <Text style={styles.settingsHint}>
-                {hasKey
-                  ? '✅ Key သိမ်းထားပြီး (ဖုန်းရဲ့ လုံခြုံတဲ့ နေရာမှာပဲ ရှိပါတယ်)'
-                  : 'Key မထည့်ရသေးပါ'}
-              </Text>
-              <TextInput
-                style={styles.textInput}
-                value={keyInput}
-                onChangeText={setKeyInput}
-                placeholder="API key အသစ် ရိုက်ထည့်ပါ"
-                placeholderTextColor={COLORS.textFaint}
-                secureTextEntry
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-              <View style={styles.buttonRow}>
-                <Pressable
-                  style={[styles.smallButton, styles.smallButtonPrimary]}
-                  onPress={() => void saveKey()}
-                  disabled={settingsBusy}
-                >
-                  <Text style={styles.smallButtonPrimaryText}>
-                    Key သိမ်းမည်
-                  </Text>
-                </Pressable>
-                {hasKey ? (
-                  <Pressable
-                    style={[styles.smallButton, styles.smallButtonNeutral]}
-                    onPress={() => void removeKey()}
-                    disabled={settingsBusy}
-                  >
-                    <Text style={styles.smallButtonNeutralText}>
-                      Key ဖျက်မည်
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {provider.custom ? (
-                  <Pressable
-                    style={[styles.smallButton, styles.smallButtonDanger]}
-                    onPress={() => void removeCustomProvider()}
-                    disabled={settingsBusy}
-                  >
-                    <Text style={styles.smallButtonDangerText}>
-                      Provider ဖျက်မည်
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              <Text style={styles.settingsLabel}>Model</Text>
-              <Text style={styles.settingsHint}>
-                {activeModel
-                  ? `ရွေးထားသော model: ${activeModel}`
-                  : 'Model မရွေးရသေးပါ'}
-              </Text>
-              <Pressable
-                style={[styles.smallButton, styles.smallButtonPrimary]}
-                onPress={() => void loadModels()}
-                disabled={settingsBusy}
-              >
-                {settingsBusy ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={styles.smallButtonPrimaryText}>
-                    Model စာရင်း ရယူမည်
-                  </Text>
-                )}
-              </Pressable>
-              {models.length > 0 ? (
-                <View style={styles.modelList}>
-                  {models.map((m) => (
-                    <Pressable
-                      key={m}
-                      style={[
-                        styles.modelRow,
-                        m === activeModel && styles.modelRowSelected,
-                      ]}
-                      onPress={() => void chooseModel(m)}
-                    >
-                      <Text
-                        style={[
-                          styles.modelRowText,
-                          m === activeModel && styles.modelRowTextSelected,
-                        ]}
-                      >
-                        {m}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-              <View style={styles.manualRow}>
-                <TextInput
-                  style={[styles.textInput, styles.manualInput]}
-                  value={manualModel}
-                  onChangeText={setManualModel}
-                  placeholder="Model id ကိုယ်တိုင် ရိုက်ထည့်ရန်"
-                  placeholderTextColor={COLORS.textFaint}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <Pressable
-                  style={[styles.smallButton, styles.smallButtonNeutral]}
-                  onPress={() => {
-                    void chooseModel(manualModel);
-                    setManualModel('');
-                  }}
-                >
-                  <Text style={styles.smallButtonNeutralText}>ရွေးမည်</Text>
-                </Pressable>
-              </View>
-            </>
-          ) : null}
-
-          <Text style={styles.settingsLabel}>Custom Provider ထည့်ရန်</Text>
+      <View style={styles.composerWrap}>
+        <View style={styles.composerPill}>
           <TextInput
-            style={styles.textInput}
-            value={customName}
-            onChangeText={setCustomName}
-            placeholder="အမည် (ဥပမာ: My Server)"
+            style={styles.chatInput}
+            value={input}
+            onChangeText={setInput}
+            placeholder="စာရိုက်ပါ…"
             placeholderTextColor={COLORS.textFaint}
-          />
-          <TextInput
-            style={styles.textInput}
-            value={customUrl}
-            onChangeText={setCustomUrl}
-            placeholder="Base URL (ဥပမာ: https://example.com/v1)"
-            placeholderTextColor={COLORS.textFaint}
-            autoCapitalize="none"
-            autoCorrect={false}
+            multiline
           />
           <Pressable
-            style={[styles.smallButton, styles.smallButtonPrimary]}
-            onPress={() => void addCustomProvider()}
-            disabled={settingsBusy}
+            style={[
+              styles.sendButton,
+              (busy || !input.trim()) && styles.sendButtonDisabled,
+            ]}
+            onPress={() => void send()}
+            disabled={busy || !input.trim()}
           >
-            <Text style={styles.smallButtonPrimaryText}>＋ ထည့်မည်</Text>
+            <Text style={styles.sendButtonText}>↑</Text>
           </Pressable>
-        </ScrollView>
-      ) : (
-        <>
-          <FlatList
-            style={styles.chatList}
-            contentContainerStyle={styles.chatContent}
-            data={display}
-            keyExtractor={(m) => String(m.id)}
-            ListEmptyComponent={
-              <Text style={styles.empty}>
-                {
-                  'မင်္ဂလာပါ။ ခရီးစဉ် စာရင်းအကြောင်း မေးနိုင်ပါတယ်။\nဥပမာ: "ဒီလ အမြတ် ဘယ်လောက်လဲ"၊ "MDY ခရီးမှာ ဆီဖိုး ၅၀၀၀၀ ထည့်ပေး" — မှတ်တမ်း ထည့်ခါနီး အတည်ပြုချက် တောင်းပါမယ်။'
-                }
-              </Text>
-            }
-            renderItem={({ item }) => (
-              <View
-                style={[
-                  styles.bubble,
-                  item.role === 'user'
-                    ? styles.bubbleUser
-                    : item.role === 'assistant'
-                      ? styles.bubbleAssistant
-                      : styles.bubbleNotice,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.bubbleText,
-                    item.role === 'user' && styles.bubbleTextUser,
-                  ]}
-                >
-                  {item.text}
-                </Text>
-              </View>
-            )}
-          />
+        </View>
+        <Text style={styles.composerHint}>
+          Agent က စာရင်း မသိမ်းခင် အတည်ပြုချက် အရင် တောင်းမယ်
+        </Text>
+      </View>
 
-          {confirmation ? (
-            <View style={styles.confirmCard}>
-              <Text style={styles.confirmTitle}>
-                📝 ဒီမှတ်တမ်း သိမ်းမည်လား?
-              </Text>
-              <Text style={styles.confirmBody}>{confirmation.summary}</Text>
-              <View style={styles.buttonRow}>
-                <Pressable
-                  style={[styles.smallButton, styles.confirmButton]}
-                  onPress={() => decide(true)}
-                >
-                  <Text style={styles.smallButtonPrimaryText}>
-                    ✅ အတည်ပြုမည်
-                  </Text>
-                </Pressable>
-                <Pressable
-                  style={[styles.smallButton, styles.smallButtonNeutral]}
-                  onPress={() => decide(false)}
-                >
-                  <Text style={styles.smallButtonNeutralText}>
-                    မလုပ်တော့
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : null}
-
-          <View style={styles.inputRow}>
-            <TextInput
-              style={styles.chatInput}
-              value={input}
-              onChangeText={setInput}
-              placeholder="မေးခွန်း ရေးပါ…"
-              placeholderTextColor={COLORS.textFaint}
-              multiline
-            />
+      <Modal
+        visible={showSettings}
+        animationType="slide"
+        onRequestClose={() => setShowSettings(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalContainer}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>⚙️ ဆက်တင်</Text>
             <Pressable
-              style={[
-                styles.sendButton,
-                (busy || !input.trim()) && styles.buttonDisabled,
-              ]}
-              onPress={() => void send()}
-              disabled={busy || !input.trim()}
+              style={styles.headerButton}
+              onPress={() => setShowSettings(false)}
             >
-              {busy ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.sendButtonText}>ပို့</Text>
-              )}
+              <Text style={styles.headerButtonText}>✕ ပိတ်ရန်</Text>
             </Pressable>
           </View>
-        </>
-      )}
+          {settingsBody}
+        </KeyboardAvoidingView>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  keyboardContainer: { flex: 1, backgroundColor: COLORS.background },
+  keyboardContainer: { flex: 1, backgroundColor: '#fff' },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eeeeee',
+    backgroundColor: '#fff',
+  },
+  modelPill: {
+    flex: 1,
+    backgroundColor: '#f4f4f4',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  modelPillText: { fontSize: 13, fontWeight: '700', color: COLORS.text },
+  headerButton: {
+    backgroundColor: '#f4f4f4',
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerButtonText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.badgeMutedText,
+  },
+  gearIcon: { fontSize: 15 },
+  chatList: { flex: 1, backgroundColor: '#fff' },
+  chatContent: { padding: 14, paddingBottom: 16 },
+  chatContentEmpty: { flexGrow: 1, justifyContent: 'center' },
+  userRow: { alignItems: 'flex-end', marginBottom: 12 },
+  userBubble: {
+    backgroundColor: '#f4f4f4',
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    maxWidth: '82%',
   },
-  headerStatus: {
+  userText: { fontSize: 14.5, color: '#111111', lineHeight: 21 },
+  agentRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginBottom: 12,
+    paddingRight: 24,
+  },
+  avatar: { width: 28, height: 28, borderRadius: 8, marginTop: 1 },
+  agentText: {
     flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.textMuted,
+    fontSize: 14.5,
+    color: '#111111',
+    lineHeight: 21,
+    paddingTop: 3,
   },
-  gearButton: {
-    backgroundColor: COLORS.badgeMutedBg,
-    borderRadius: 10,
-    paddingHorizontal: 10,
+  typingText: {
+    flex: 1,
+    fontSize: 14,
+    color: COLORS.textMuted,
+    paddingTop: 5,
+  },
+  noticeRow: { alignItems: 'center', marginBottom: 12 },
+  noticePill: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    maxWidth: '92%',
+  },
+  noticeText: {
+    fontSize: 12.5,
+    color: '#92400e',
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  emptyWrap: { alignItems: 'center', paddingHorizontal: 28 },
+  emptyLogo: { width: 72, height: 72, borderRadius: 16, marginBottom: 14 },
+  emptyTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: COLORS.text,
+    marginBottom: 8,
+  },
+  emptyText: {
+    textAlign: 'center',
+    color: COLORS.textMuted,
+    fontSize: 13.5,
+    lineHeight: 21,
+  },
+  emptySetupButton: {
+    marginTop: 16,
+    backgroundColor: '#f4f4f4',
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  emptySetupText: { fontSize: 13, fontWeight: '700', color: COLORS.text },
+  confirmCard: {
+    borderWidth: 1.5,
+    borderColor: '#f5a623',
+    backgroundColor: '#fffaf0',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+  },
+  confirmTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#9a6a00',
+    marginBottom: 6,
+  },
+  confirmBody: {
+    fontSize: 14,
+    color: COLORS.text,
+    lineHeight: 21,
+    marginBottom: 10,
+  },
+  confirmButtons: { flexDirection: 'row', gap: 8 },
+  confirmButton: {
+    flex: 1,
+    borderRadius: 999,
+    paddingVertical: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmButtonOk: { backgroundColor: '#111111' },
+  confirmButtonOkText: { color: '#fff', fontSize: 13.5, fontWeight: '700' },
+  confirmButtonNo: { backgroundColor: '#eeeeee' },
+  confirmButtonNoText: {
+    color: '#333333',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  composerWrap: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 6,
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#eeeeee',
+  },
+  composerPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    backgroundColor: '#f4f4f4',
+    borderRadius: 26,
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+  },
+  chatInput: {
+    flex: 1,
+    fontSize: 15,
+    color: COLORS.text,
+    maxHeight: 110,
     paddingVertical: 7,
   },
-  gearText: { fontSize: 12, fontWeight: '800', color: COLORS.badgeMutedText },
+  sendButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#111111',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendButtonDisabled: { backgroundColor: '#c9c9c9' },
+  sendButtonText: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  composerHint: {
+    textAlign: 'center',
+    fontSize: 11,
+    color: '#aaaaaa',
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
+  modalContainer: { flex: 1, backgroundColor: COLORS.background },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+    backgroundColor: COLORS.card,
+  },
+  modalTitle: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+  settingsLoading: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   settingsPanel: { flex: 1, backgroundColor: COLORS.background },
   settingsContent: { padding: 14, paddingBottom: 40 },
   settingsLabel: {
@@ -833,75 +1102,4 @@ const styles = StyleSheet.create({
   modelRowTextSelected: { color: COLORS.primary, fontWeight: '700' },
   manualRow: { flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' },
   manualInput: { flex: 1, marginBottom: 0 },
-  chatList: { flex: 1 },
-  chatContent: { padding: 14, paddingBottom: 20 },
-  empty: {
-    textAlign: 'center',
-    color: COLORS.textFaint,
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 32,
-  },
-  bubble: {
-    borderRadius: 16,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
-    marginBottom: 8,
-    maxWidth: '88%',
-  },
-  bubbleUser: { backgroundColor: COLORS.primary, alignSelf: 'flex-end' },
-  bubbleAssistant: { backgroundColor: COLORS.card, alignSelf: 'flex-start' },
-  bubbleNotice: {
-    backgroundColor: '#fffbeb',
-    alignSelf: 'center',
-    borderWidth: 1,
-    borderColor: '#fde68a',
-  },
-  bubbleText: { fontSize: 14, color: COLORS.text, lineHeight: 20 },
-  bubbleTextUser: { color: '#fff' },
-  confirmCard: {
-    backgroundColor: '#fffbeb',
-    borderTopWidth: 1,
-    borderTopColor: '#fde68a',
-    padding: 14,
-  },
-  confirmTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#92400e',
-    marginBottom: 6,
-  },
-  confirmBody: {
-    fontSize: 14,
-    color: COLORS.text,
-    lineHeight: 21,
-    marginBottom: 10,
-  },
-  confirmButton: { backgroundColor: COLORS.balance, flex: 1 },
-  inputRow: {
-    flexDirection: 'row',
-    gap: 8,
-    padding: 12,
-    alignItems: 'flex-end',
-    backgroundColor: COLORS.card,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-  },
-  chatInput: {
-    flex: 1,
-    fontSize: 15,
-    color: COLORS.text,
-    maxHeight: 110,
-    paddingVertical: 8,
-  },
-  sendButton: {
-    backgroundColor: COLORS.primary,
-    borderRadius: 12,
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    minWidth: 64,
-    alignItems: 'center',
-  },
-  sendButtonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
-  buttonDisabled: { opacity: 0.5 },
 });
