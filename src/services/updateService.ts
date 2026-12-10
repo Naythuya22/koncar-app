@@ -44,6 +44,23 @@ export const UPDATE_INFO_UNREADABLE_MESSAGE =
   'Version အချက်အလက် ဖတ်လို့ မရပါ။ ခဏနေ ထပ်စစ်ပါ။';
 export const UPDATE_NETWORK_ERROR_MESSAGE =
   'အင်တာနက် ဆက်သွယ်၍ မရပါ။ လိုင်း စစ်ပြီး ထပ်စစ်ပါ။';
+export const UPDATE_DOWNLOAD_ERROR_MESSAGE =
+  'Download မအောင်မြင်ပါ။ အင်တာနက် စစ်ပြီး ထပ်ကြိုးစားပါ။';
+
+/**
+ * Whole-percent progress for a download, or null when the total size is
+ * unknown (server sent no length). Clamped to 0–100.
+ */
+export function downloadProgressPercent(
+  bytesWritten: number,
+  totalBytes: number,
+): number | null {
+  if (!totalBytes || totalBytes <= 0) {
+    return null;
+  }
+  const pct = Math.floor((bytesWritten / totalBytes) * 100);
+  return Math.min(100, Math.max(0, pct));
+}
 
 /**
  * Parses a strict `x.y.z` version (an optional leading `v` is tolerated).

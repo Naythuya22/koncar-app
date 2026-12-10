@@ -25,6 +25,11 @@ import {
 import { countNotes } from '../services/noteService';
 import { getDataCounts, type DataCounts } from '../services/tripService';
 import {
+  downloadUpdateApk,
+  openDownloadedApk,
+} from '../services/updateDownload';
+import {
+  UPDATE_DOWNLOAD_ERROR_MESSAGE,
   checkForUpdate,
   type UpdateCheckResult,
 } from '../services/updateService';
@@ -39,6 +44,12 @@ export default function SettingsScreen() {
     | { kind: 'idle' }
     | { kind: 'checking' }
     | { kind: 'done'; result: UpdateCheckResult }
+  >({ kind: 'idle' });
+  const [installState, setInstallState] = useState<
+    | { kind: 'idle' }
+    | { kind: 'downloading'; percent: number | null }
+    | { kind: 'opening' }
+    | { kind: 'error'; apkUrl: string }
   >({ kind: 'idle' });
 
   const load = useCallback(async () => {
@@ -133,6 +144,20 @@ export default function SettingsScreen() {
   }, [appVersion]);
 
   const handleInstallUpdate = useCallback(async (apkUrl: string) => {
+    setInstallState({ kind: 'downloading', percent: null });
+    try {
+      const file = await downloadUpdateApk(apkUrl, (percent) => {
+        setInstallState({ kind: 'downloading', percent });
+      });
+      setInstallState({ kind: 'opening' });
+      await openDownloadedApk(file);
+      setInstallState({ kind: 'idle' });
+    } catch {
+      setInstallState({ kind: 'error', apkUrl });
+    }
+  }, []);
+
+  const handleInstallViaBrowser = useCallback(async (apkUrl: string) => {
     try {
       await Linking.openURL(apkUrl);
     } catch {
@@ -301,18 +326,66 @@ export default function SettingsScreen() {
             {'\n'}
             အခု သုံးနေတာ Version {updateAvailable.currentVersion} ပါ။
           </Text>
-          <Pressable
-            style={({ pressed }) => [
-              styles.button,
-              styles.buttonPrimary,
-              pressed && styles.buttonDimmed,
-            ]}
-            onPress={() => {
-              void handleInstallUpdate(updateAvailable.apkUrl);
-            }}
-          >
-            <Text style={styles.buttonPrimaryText}>⬇️ အသစ် သွင်းမည်</Text>
-          </Pressable>
+          {installState.kind === 'downloading' ||
+          installState.kind === 'opening' ? (
+            <View>
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    {
+                      width:
+                        installState.kind === 'downloading' &&
+                        installState.percent !== null
+                          ? `${installState.percent}%`
+                          : '100%',
+                    },
+                  ]}
+                />
+              </View>
+              <Text style={styles.progressText}>
+                {installState.kind === 'opening'
+                  ? '📦 သွင်းရန် ဖွင့်နေတယ်…'
+                  : installState.percent !== null
+                    ? `⬇️ Download လုပ်နေတယ်… ${installState.percent}%`
+                    : '⬇️ Download လုပ်နေတယ်…'}
+              </Text>
+            </View>
+          ) : (
+            <Pressable
+              style={({ pressed }) => [
+                styles.button,
+                styles.buttonPrimary,
+                pressed && styles.buttonDimmed,
+              ]}
+              onPress={() => {
+                void handleInstallUpdate(updateAvailable.apkUrl);
+              }}
+            >
+              <Text style={styles.buttonPrimaryText}>⬇️ အသစ် သွင်းမည်</Text>
+            </Pressable>
+          )}
+          {installState.kind === 'error' ? (
+            <View>
+              <Text style={styles.updateErrorText}>
+                {UPDATE_DOWNLOAD_ERROR_MESSAGE}
+              </Text>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.button,
+                  styles.buttonGhost,
+                  pressed && styles.buttonDimmed,
+                ]}
+                onPress={() => {
+                  void handleInstallViaBrowser(installState.apkUrl);
+                }}
+              >
+                <Text style={styles.buttonGhostText}>
+                  🌐 Browser နဲ့ download လုပ်မည်
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -404,5 +477,33 @@ const styles = StyleSheet.create({
     color: COLORS.primaryDark,
     lineHeight: 20,
     marginBottom: 10,
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.border,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.primary,
+  },
+  progressText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+    marginTop: 8,
+  },
+  buttonGhost: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    marginTop: 10,
+  },
+  buttonGhostText: {
+    color: COLORS.primary,
+    fontWeight: '700',
+    fontSize: 14,
   },
 });
