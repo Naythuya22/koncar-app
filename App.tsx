@@ -1,7 +1,7 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { NavigationContainer } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
-import { Text } from 'react-native';
+import { Image, Text } from 'react-native';
 
 import NotesStack from './src/navigation/NotesStack';
 import TripsStack from './src/navigation/TripsStack';
@@ -18,6 +18,16 @@ function tabIcon(icon: string) {
   return function TabIcon({ color }: { color: string }) {
     return <Text style={{ fontSize: 18, color }}>{icon}</Text>;
   };
+}
+
+function AgentTabIcon() {
+  return (
+    <Image
+      source={require('./assets/agent-logo.png')}
+      style={{ width: 22, height: 22, borderRadius: 6 }}
+      resizeMode="contain"
+    />
+  );
 }
 
 export default function App() {
@@ -65,7 +75,7 @@ export default function App() {
         <Tab.Screen
           name="Agent"
           component={AgentScreen}
-          options={{ title: 'Agent', tabBarIcon: tabIcon('🤖') }}
+          options={{ title: 'Agent', tabBarIcon: AgentTabIcon }}
         />
         <Tab.Screen
           name="Settings"
