@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,7 +20,9 @@ import {
   categoryTotals,
   listTrips,
   monthlySummary,
+  tripReport,
   type MonthlySummary,
+  type TripReport,
   type TripSummary,
 } from '../services/tripService';
 import { COLORS } from '../theme';
@@ -34,6 +37,11 @@ export default function ReportsScreen() {
     Partial<Record<ExpenseType, number>>
   >({});
   const [loading, setLoading] = useState(true);
+  /** null = အားလုံး (combined, default); otherwise one trip's id (v0.5.5). */
+  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [selectedReport, setSelectedReport] = useState<TripReport | null>(
+    null,
+  );
 
   const load = useCallback(async () => {
     try {
@@ -54,6 +62,23 @@ export default function ReportsScreen() {
     }
   }, []);
 
+  const selectTrip = useCallback(async (tripId: string | null) => {
+    setSelectedTripId(tripId);
+    if (!tripId) {
+      setSelectedReport(null);
+      return;
+    }
+    try {
+      const repo = getAppRepository();
+      await repo.init();
+      setSelectedReport(await tripReport(repo, tripId));
+    } catch (e) {
+      setSelectedTripId(null);
+      setSelectedReport(null);
+      Alert.alert('ဖတ်၍မရပါ', e instanceof Error ? e.message : undefined);
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       void load();
@@ -71,13 +96,17 @@ export default function ReportsScreen() {
     [lastSeven],
   );
 
+  const shownCategories =
+    selectedTripId && selectedReport ? selectedReport.categories : categories;
   const categoryRows = useMemo(
     () =>
-      (Object.entries(categories) as [ExpenseType, number][])
+      (Object.entries(shownCategories) as [ExpenseType, number][])
         .filter(([, amount]) => amount > 0)
         .sort((a, b) => b[1] - a[1]),
-    [categories],
+    [shownCategories],
   );
+  const selectedTotals =
+    selectedTripId && selectedReport ? selectedReport.totals : null;
 
   if (loading) {
     return (
@@ -89,6 +118,106 @@ export default function ReportsScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.chipRow}
+      >
+        <Pressable
+          onPress={() => void selectTrip(null)}
+          style={[styles.chip, !selectedTripId && styles.chipSelected]}
+        >
+          <Text
+            style={[styles.chipText, !selectedTripId && styles.chipTextSelected]}
+          >
+            အားလုံး
+          </Text>
+        </Pressable>
+        {summaries.map((s) => {
+          const selected = s.trip.id === selectedTripId;
+          return (
+            <Pressable
+              key={s.trip.id}
+              onPress={() => void selectTrip(s.trip.id)}
+              style={[styles.chip, selected && styles.chipSelected]}
+            >
+              <Text
+                style={[styles.chipText, selected && styles.chipTextSelected]}
+                numberOfLines={1}
+              >
+                {s.trip.startDate.slice(5)} · {s.trip.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {selectedTotals && selectedReport ? (
+        <>
+          <Text style={styles.sectionTitle}>
+            {selectedReport.trip.startDate} · {selectedReport.trip.name}
+          </Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>ကားခ</Text>
+              <Text style={[styles.rowValue, { color: COLORS.income }]}>
+                {formatKyat(selectedTotals.freightIncome)} ကျပ်
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>ကုန်ကျ</Text>
+              <Text style={[styles.rowValue, { color: COLORS.expense }]}>
+                {formatKyat(selectedTotals.totalExpense)} ကျပ်
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>ပေးငွေ</Text>
+              <Text style={styles.rowValue}>
+                {formatKyat(selectedTotals.totalGiven)} ကျပ်
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>ပြန်အမ်း</Text>
+              <Text style={styles.rowValue}>
+                {formatKyat(selectedTotals.totalReturned)} ကျပ်
+              </Text>
+            </View>
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>ရှင်းတမ်း</Text>
+              <Text
+                style={[
+                  styles.rowValue,
+                  {
+                    color:
+                      selectedTotals.settlement < 0
+                        ? COLORS.expense
+                        : COLORS.balance,
+                  },
+                ]}
+              >
+                {formatKyat(selectedTotals.settlement)} ကျပ်
+              </Text>
+            </View>
+            <View style={[styles.row, styles.rowLast]}>
+              <Text style={styles.rowLabel}>အမြတ်</Text>
+              <Text
+                style={[
+                  styles.rowValue,
+                  {
+                    color:
+                      selectedTotals.profit < 0
+                        ? COLORS.expense
+                        : COLORS.balance,
+                  },
+                ]}
+              >
+                {formatKyat(selectedTotals.profit)} ကျပ်
+              </Text>
+            </View>
+          </View>
+        </>
+      ) : (
+        <>
       <Text style={styles.sectionTitle}>
         ဒီလ အကျဉ်းချုပ် ({summary?.month})
       </Text>
@@ -132,6 +261,8 @@ export default function ReportsScreen() {
           </Text>
         </View>
       </View>
+        </>
+      )}
 
       <Text style={styles.sectionTitle}>
         နောက်ဆုံး ခရီးစဉ် ၇ ခု · အမြတ် နှိုင်းယှဉ်
@@ -148,7 +279,16 @@ export default function ReportsScreen() {
                   ? 0
                   : Math.max(6, (Math.abs(profit) / maxAbs) * 100);
               return (
-                <View key={s.trip.id} style={styles.barCol}>
+                <Pressable
+                  key={s.trip.id}
+                  onPress={() => void selectTrip(s.trip.id)}
+                  style={[
+                    styles.barCol,
+                    selectedTripId &&
+                      s.trip.id !== selectedTripId &&
+                      styles.barDimmed,
+                  ]}
+                >
                   <Text style={styles.barValue}>
                     {formatKyat(profit)}
                   </Text>
@@ -164,17 +304,26 @@ export default function ReportsScreen() {
                       ]}
                     />
                   </View>
-                  <Text style={styles.barLabel}>
+                  <Text
+                    style={[
+                      styles.barLabel,
+                      s.trip.id === selectedTripId && styles.barLabelSelected,
+                    ]}
+                  >
                     {s.trip.startDate.slice(5)}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
         )}
       </View>
 
-      <Text style={styles.sectionTitle}>ကုန်ကျ အများဆုံး အမျိုးအစား</Text>
+      <Text style={styles.sectionTitle}>
+        {selectedTotals
+          ? 'ဒီခရီးစဉ် ကုန်ကျ အမျိုးအစား'
+          : 'ကုန်ကျ အများဆုံး အမျိုးအစား'}
+      </Text>
       <View style={styles.card}>
         {categoryRows.length === 0 ? (
           <Text style={styles.empty}>မှတ်တမ်း မရှိသေးပါ</Text>
@@ -254,4 +403,19 @@ const styles = StyleSheet.create({
   },
   bar: { width: '100%', borderTopLeftRadius: 6, borderTopRightRadius: 6 },
   barLabel: { fontSize: 9, color: COLORS.textMuted },
+  barLabelSelected: { color: COLORS.primary, fontWeight: '800' },
+  barDimmed: { opacity: 0.35 },
+  chipRow: { gap: 8, paddingVertical: 4, paddingRight: 4 },
+  chip: {
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    maxWidth: 220,
+  },
+  chipSelected: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  chipText: { fontSize: 13, fontWeight: '700', color: COLORS.text },
+  chipTextSelected: { color: '#ffffff' },
 });

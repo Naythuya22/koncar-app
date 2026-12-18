@@ -503,6 +503,31 @@ export async function getDataCounts(
   return { tripCount: trips.length, expenseCount: expenses.length };
 }
 
+export interface TripReport {
+  trip: Trip;
+  totals: TripTotals;
+  /** Expense totals by category for this trip only (home_extra excluded). */
+  categories: Partial<Record<ExpenseType, number>>;
+}
+
+/**
+ * One trip's report (v0.5.5): totals + per-trip category breakdown, so the
+ * Reports screen can show a single trip instead of only combined totals.
+ * Throws TripNotFoundError when the trip does not exist.
+ */
+export async function tripReport(
+  repo: KoncarRepository,
+  tripId: string,
+): Promise<TripReport> {
+  const trip = await requireTrip(repo, tripId);
+  const [expenses, movements, categories] = await Promise.all([
+    repo.listExpensesByTrip(tripId),
+    repo.listCashMovementsByTrip(tripId),
+    categoryTotals(repo, tripId),
+  ]);
+  return { trip, totals: computeTotals(trip, expenses, movements), categories };
+}
+
 export interface MonthlySummary {
   /** YYYY-MM */
   month: string;
